@@ -220,7 +220,19 @@ def _parse_macro(self: Parser, keyword_macro: str = "") -> t.Optional[exp.Expr]:
 
     comments = self._prev.comments
     index = self._index
-    field = self._parse_primary() or self._parse_function(functions={}) or self._parse_id_var()
+    # Some dialects parse AND(...) / OR(...) calls into connectors, not functions
+    name = self._curr.text.upper() if self._curr else ""
+    anonymous = name in ("AND", "OR") and name in self.FUNCTION_PARSERS
+    field = (
+        self._parse_primary()
+        or self._parse_function(functions={}, anonymous=anonymous)
+        or self._parse_id_var()
+    )
+    # SQLGlot doesn't require the ")" of a call if the dialect has a parser for the function name
+    if anonymous:
+        tokens = [token.token_type for token in self._tokens[index : self._index]]
+        if tokens.count(TokenType.L_PAREN) != tokens.count(TokenType.R_PAREN):
+            self.raise_error("Expecting )")
 
     def _build_macro(field: t.Optional[exp.Expr]) -> t.Optional[exp.Expr]:
         if isinstance(field, exp.Func):

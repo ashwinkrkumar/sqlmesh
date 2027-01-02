@@ -652,6 +652,43 @@ def test_macro_functions(macro_evaluator: MacroEvaluator, assert_exp_eq, sql, ex
     assert_exp_eq(macro_evaluator.transform(parse_one(sql)), expected)
 
 
+@pytest.mark.parametrize("dialect", ["spark", "spark2", "databricks", "clickhouse"])
+def test_macro_and_or_dialects_with_connector_functions(dialect: str) -> None:
+    # These dialects parse native AND(...) / OR(...) calls into connectors, which must not
+    # affect the @AND / @OR macros
+    for condition, expected in (
+        ("@AND(a > 1, a < 10)", "a > 1 AND a < 10"),
+        ("@OR(a > 1, a < 10)", "a > 1 OR a < 10"),
+        ("@AND(a > 1, @OR(b < 10, NULL))", "a > 1 AND b < 10"),
+        ("@AND(a > 1, @OR(b < 10, c = 2), NULL)", "a > 1 AND (b < 10 OR c = 2)"),
+        ("@and(a > 1, a < 10) AND b = 1", "a > 1 AND a < 10 AND b = 1"),
+        ("@AND(a > 1, a < 10,)", "a > 1 AND a < 10"),
+        ("@OR(a > 1)", "a > 1"),
+        ("@AND()", "TRUE"),
+        ("@AND(a > 1, (b IN (1, 2) OR c = ')'))", "a > 1 AND (b IN (1, 2) OR c = ')')"),
+    ):
+        query = d.parse_one(f"SELECT a FROM t WHERE {condition}", dialect=dialect)
+        assert query.find(d.MacroFunc)
+
+        rendered = t.cast(exp.Expr, MacroEvaluator(dialect=dialect).transform(query))
+        assert rendered.sql(dialect) == f"SELECT a FROM t WHERE {expected}"
+
+    for condition in (
+        "@AND(a > 1, b < 2",
+        "@OR(a > 1, f(b)",
+        "@AND(CAST(a AS INT > 1, b)",
+        "@AND(",
+    ):
+        with pytest.raises(ParseError, match=r"Expecting \)"):
+            d.parse_one(f"SELECT a FROM t WHERE {condition} GROUP BY a", dialect=dialect)
+
+    # The native (non-macro) call syntax is still parsed into a parenthesized connector
+    for name, connector in (("AND", exp.And), ("OR", exp.Or)):
+        projection = d.parse_one(f"SELECT {name}(a, b)", dialect=dialect).expressions[0]
+        assert isinstance(projection, exp.Paren)
+        assert isinstance(projection.this, connector)
+
+
 def test_macro_returns_none(macro_evaluator: MacroEvaluator):
     assert macro_evaluator.transform(parse_one("@NOOP()")) is None
 
